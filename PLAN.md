@@ -3,6 +3,9 @@
 目标（第一阶段）：用官方内核启动 AOSP 4.4.4 的 32 位用户态，屏幕上出现 KitKat 开机动画，USB adb 可用。
 之后再做：完整 framework（zygote / system_server / 桌面）、触摸、GPU、音频等。
 
+> **2026-12-06 暂停。** 仓库：<https://github.com/CaoBill0522/diting-kitkat-miuiv5>（公开，不含 backup/ 和闭源文件，见 BLOBS.md）。
+> 当前状态、未验证的改动和待办清单在 [STATUS.md](STATUS.md)，下次从那里开始。
+
 ## 已确认的设备事实（2026-12-05 实测）
 
 | 项 | 值 | 对移植的意义 |
