@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">系统更新</string>
+    <string name="no_updates">此移植版不支持在线更新</string>
+</resources>

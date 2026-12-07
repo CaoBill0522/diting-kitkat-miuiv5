@@ -1,0 +1,154 @@
+# project: frameworks/base
+diff --git a/services/jni/com_android_server_AlarmManagerService.cpp b/services/jni/com_android_server_AlarmManagerService.cpp
+index c2f6151..a16c339 100644
+--- a/services/jni/com_android_server_AlarmManagerService.cpp
++++ b/services/jni/com_android_server_AlarmManagerService.cpp
+@@ -27,16 +27,47 @@
+ #include <string.h>
+ #include <sys/types.h>
+ #include <sys/socket.h>
++#include <sys/epoll.h>
++#include <sys/syscall.h>
+ #include <arpa/inet.h>
+ #include <netinet/in.h>
+ #include <stdlib.h>
+ #include <errno.h>
++#include <time.h>
+ #include <unistd.h>
+ #include <linux/ioctl.h>
+ #include <linux/android_alarm.h>
+ 
++/*
++ * diting: the GKI 5.10 kernel has no /dev/alarm. Like Android 6.0, use one
++ * timerfd per alarm type plus an epoll set; the "fd" handed to Java is the
++ * epoll fd. RTC alarms run on CLOCK_REALTIME, elapsed-realtime alarms on
++ * CLOCK_BOOTTIME (what SystemClock.elapsedRealtime() uses in this port).
++ * system_server lacks CAP_WAKE_ALARM in KitKat, so no *_ALARM clocks: alarms
++ * do not wake the device from suspend (the port keeps a wake lock anyway).
++ */
++#ifndef CLOCK_BOOTTIME
++#define CLOCK_BOOTTIME 7
++#endif
++#ifndef TFD_TIMER_ABSTIME
++#define TFD_TIMER_ABSTIME (1 << 0)
++#endif
++
+ namespace android {
+ 
++static const int N_TYPES = 4;   /* RTC_WAKEUP, RTC, ELAPSED_WAKEUP, ELAPSED */
++static int sTimerFds[N_TYPES] = { -1, -1, -1, -1 };
++
++static int timerfd_create_(int clockid, int flags)
++{
++    return syscall(__NR_timerfd_create, clockid, flags);
++}
++
++static int timerfd_settime_(int fd, int flags, const struct itimerspec *n, struct itimerspec *o)
++{
++    return syscall(__NR_timerfd_settime, fd, flags, n, o);
++}
++
+ static jint android_server_AlarmManagerService_setKernelTimezone(JNIEnv* env, jobject obj, jint fd, jint minswest)
+ {
+     struct timezone tz;
+@@ -57,42 +88,84 @@ static jint android_server_AlarmManagerService_setKernelTimezone(JNIEnv* env, jo
+ 
+ static jint android_server_AlarmManagerService_init(JNIEnv* env, jobject obj)
+ {
+-    return open("/dev/alarm", O_RDWR);
++    static const int clocks[N_TYPES] = {
++        CLOCK_REALTIME, CLOCK_REALTIME, CLOCK_BOOTTIME, CLOCK_BOOTTIME
++    };
++    int epollfd = epoll_create(N_TYPES);
++    if (epollfd < 0) {
++        ALOGE("epoll_create: %s", strerror(errno));
++        return -1;
++    }
++    for (int i = 0; i < N_TYPES; i++) {
++        sTimerFds[i] = timerfd_create_(clocks[i], 0);
++        if (sTimerFds[i] < 0) {
++            ALOGE("timerfd_create(%d): %s", clocks[i], strerror(errno));
++            return -1;
++        }
++        struct epoll_event ev;
++        memset(&ev, 0, sizeof(ev));
++        ev.events = EPOLLIN;
++        ev.data.u32 = i;
++        if (epoll_ctl(epollfd, EPOLL_CTL_ADD, sTimerFds[i], &ev) < 0) {
++            ALOGE("epoll_ctl: %s", strerror(errno));
++            return -1;
++        }
++    }
++    ALOGI("using timerfd alarms (no /dev/alarm)");
++    return epollfd;
+ }
+ 
+ static void android_server_AlarmManagerService_close(JNIEnv* env, jobject obj, jint fd)
+ {
+-	close(fd);
++    for (int i = 0; i < N_TYPES; i++) {
++        if (sTimerFds[i] >= 0)
++            close(sTimerFds[i]);
++        sTimerFds[i] = -1;
++    }
++    close(fd);
+ }
+ 
+ static void android_server_AlarmManagerService_set(JNIEnv* env, jobject obj, jint fd, jint type, jlong seconds, jlong nanoseconds)
+ {
+-    struct timespec ts;
+-    ts.tv_sec = seconds;
+-    ts.tv_nsec = nanoseconds;
+-
+-	int result = ioctl(fd, ANDROID_ALARM_SET(type), &ts);
+-	if (result < 0)
+-	{
++    if (type < 0 || type >= N_TYPES || sTimerFds[type] < 0) {
++        ALOGE("set: bad alarm type %d", type);
++        return;
++    }
++    struct itimerspec spec;
++    memset(&spec, 0, sizeof(spec));
++    spec.it_value.tv_sec = seconds;
++    spec.it_value.tv_nsec = nanoseconds;
++    /* An all-zero value would disarm the timer: fire "now" instead. */
++    if (spec.it_value.tv_sec == 0 && spec.it_value.tv_nsec == 0)
++        spec.it_value.tv_nsec = 1;
++    if (timerfd_settime_(sTimerFds[type], TFD_TIMER_ABSTIME, &spec, NULL) < 0) {
+         ALOGE("Unable to set alarm to %lld.%09lld: %s\n", seconds, nanoseconds, strerror(errno));
+     }
+ }
+ 
+ static jint android_server_AlarmManagerService_waitForAlarm(JNIEnv* env, jobject obj, jint fd)
+ {
+-	int result = 0;
++    struct epoll_event events[N_TYPES];
++    int n;
+ 
+-	do
+-	{
+-		result = ioctl(fd, ANDROID_ALARM_WAIT);
+-	} while (result < 0 && errno == EINTR);
++    do {
++        n = epoll_wait(fd, events, N_TYPES, -1);
++    } while (n < 0 && errno == EINTR);
+ 
+-	if (result < 0)
+-	{
++    if (n < 0) {
+         ALOGE("Unable to wait on alarm: %s\n", strerror(errno));
+         return 0;
+     }
+ 
++    int result = 0;
++    for (int i = 0; i < n; i++) {
++        uint32_t type = events[i].data.u32;
++        if (type >= (uint32_t)N_TYPES)
++            continue;
++        uint64_t expirations;
++        if (read(sTimerFds[type], &expirations, sizeof(expirations)) == sizeof(expirations))
++            result |= 1 << type;
++    }
+     return result;
+ }
+ 

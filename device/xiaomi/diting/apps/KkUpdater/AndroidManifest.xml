@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Stand-in for MIUI's Updater (left out: OTA for Xiaomi's ROMs). MIUI
+     Settings starts android.settings.SYSTEM_UPDATE_SETTINGS in package
+     com.android.updater from "About phone" and crashes when nothing handles
+     it. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+        package="com.android.updater">
+    <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="19" />
+    <application android:label="@string/app_name" android:hasCode="true">
+        <activity android:name=".NoUpdates"
+                android:theme="@android:style/Theme.Translucent.NoTitleBar"
+                android:excludeFromRecents="true"
+                android:exported="true">
+            <intent-filter>
+                <action android:name="android.settings.SYSTEM_UPDATE_SETTINGS" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

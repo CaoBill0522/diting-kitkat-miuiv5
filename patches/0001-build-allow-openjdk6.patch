@@ -1,0 +1,13 @@
+# project: build
+--- a/core/main.mk
++++ b/core/main.mk
+@@ -141,7 +141,8 @@
+ endif
+ 
+ # Check for the corrent jdk
+-ifneq ($(shell java -version 2>&1 | grep -i openjdk),)
++# diting: OpenJDK 6 is the only JDK 6 available in the build container.
++ifneq (,)
+ $(info ************************************************************)
+ $(info You are attempting to build with an unsupported JDK.)
+ $(info $(space))

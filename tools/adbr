@@ -1,0 +1,9 @@
+#!/bin/bash
+# adb with retries: on this Mac the libusb adb server often dies at startup
+# ("ADB server didn't ACK"), so keep starting it until the phone shows up.
+export ADB_LIBUSB=1
+for k in $(seq 20); do
+    adb devices 2>/dev/null | grep -q 'device$' && break
+    adb kill-server >/dev/null 2>&1; adb start-server >/dev/null 2>&1; sleep 2
+done
+exec adb "$@"

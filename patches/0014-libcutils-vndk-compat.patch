@@ -1,0 +1,76 @@
+# project: system/core
+--- a/libcutils/Android.mk
++++ b/libcutils/Android.mk
+@@ -112,6 +112,7 @@
+         properties.c \
+         qtaguid.c \
+         trace.c \
++        kk_vndk_compat.c \
+         uevent.c
+ 
+ ifeq ($(TARGET_ARCH),arm)
+--- /dev/null
++++ b/libcutils/kk_vndk_compat.c
+@@ -0,0 +1,62 @@
++/*
++ * diting: libcutils entry points that libraries built for newer Android (the
++ * stock Adreno GLES driver) import: the out-of-line atrace bodies that newer
++ * <cutils/trace.h> inlines call, and property_get_bool.
++ */
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++#include <cutils/properties.h>
++/* KitKat's trace.h has atrace_get_enabled_tags as a static inline; newer
++ * headers call an exported one, defined below */
++#define atrace_get_enabled_tags kk_inline_atrace_get_enabled_tags
++#include <cutils/trace.h>
++#undef atrace_get_enabled_tags
++
++#define KK_TRACE_LEN 1024
++
++uint64_t atrace_get_enabled_tags(void);
++uint64_t atrace_get_enabled_tags(void)
++{
++    if (!android_atomic_acquire_load(&atrace_is_ready)) {
++        atrace_setup();
++    }
++    return atrace_enabled_tags;
++}
++
++static void kk_trace_write(const char* fmt, const char* name, long long v, int with_v)
++{
++    char buf[KK_TRACE_LEN];
++    int n = with_v ? snprintf(buf, sizeof(buf), fmt, getpid(), name, v)
++                   : snprintf(buf, sizeof(buf), fmt, getpid(), name);
++    if (n > (int) sizeof(buf)) n = sizeof(buf);
++    if (n > 0 && atrace_marker_fd >= 0) write(atrace_marker_fd, buf, n);
++}
++
++void atrace_begin_body(const char* name) { kk_trace_write("B|%d|%s", name, 0, 0); }
++void atrace_end_body(void)
++{
++    if (atrace_marker_fd >= 0) write(atrace_marker_fd, "E", 1);
++}
++void atrace_async_begin_body(const char* name, int32_t cookie)
++{
++    kk_trace_write("S|%d|%s|%lld", name, cookie, 1);
++}
++void atrace_async_end_body(const char* name, int32_t cookie)
++{
++    kk_trace_write("F|%d|%s|%lld", name, cookie, 1);
++}
++void atrace_int_body(const char* name, int32_t value) { kk_trace_write("C|%d|%s|%lld", name, value, 1); }
++void atrace_int64_body(const char* name, int64_t value) { kk_trace_write("C|%d|%s|%lld", name, value, 1); }
++
++int8_t property_get_bool(const char* key, int8_t default_value)
++{
++    char v[PROPERTY_VALUE_MAX];
++    if (key == NULL || property_get(key, v, "") <= 0) return default_value;
++    if (!strcmp(v, "1") || !strcmp(v, "y") || !strcmp(v, "yes") || !strcmp(v, "on") || !strcmp(v, "true"))
++        return 1;
++    if (!strcmp(v, "0") || !strcmp(v, "n") || !strcmp(v, "no") || !strcmp(v, "off") || !strcmp(v, "false"))
++        return 0;
++    return default_value;
++}

@@ -1,0 +1,270 @@
+# project: bionic
+--- a/linker/linker.h
++++ b/linker/linker.h
+@@ -165,6 +165,22 @@
+   bool has_text_relocations;
+   bool has_DT_SYMBOLIC;
+ 
++  // diting: libraries from newer Android (the stock Adreno driver, VNDK
++  // libc++): GNU hash only, packed (APS2) and RELR relocations, versioned
++  // symbols. Appended so the fields gdb reads keep their offsets.
++  bool has_gnu_hash;
++  size_t gnu_nbucket;
++  unsigned* gnu_bucket;
++  unsigned* gnu_chain;          // already offset by symndx: gnu_chain[symbol index]
++  size_t gnu_maskwords_mask;
++  unsigned gnu_shift2;
++  unsigned* gnu_bloom;
++  Elf32_Half* versym;
++  const uint8_t* android_rel;   // DT_ANDROID_REL, "APS2" + sleb128 stream
++  size_t android_rel_size;
++  Elf32_Addr* relr;
++  size_t relr_count;
++
+   void CallConstructors();
+   void CallDestructors();
+   void CallPreInitConstructors();
+--- a/linker/linker.cpp
++++ b/linker/linker.cpp
+@@ -439,12 +439,59 @@
+ 
+ #endif
+ 
++static bool is_lookup_candidate(soinfo* si, unsigned n) {
++    Elf32_Sym* s = si->symtab + n;
++    switch (ELF32_ST_BIND(s->st_info)) {
++    case STB_GLOBAL:
++    case STB_WEAK:
++        // a hidden (non-default) version of a versioned symbol is not visible
++        return s->st_shndx != SHN_UNDEF && (si->versym == NULL || (si->versym[n] & 0x8000) == 0);
++    }
++    return false;
++}
++
++static unsigned gnuhash(const char* _name) {
++    const unsigned char* name = (const unsigned char*) _name;
++    unsigned h = 5381;
++    while (*name) {
++        h += (h << 5) + *name++;
++    }
++    return h;
++}
++
++/* DT_GNU_HASH lookup (32-bit: 32-bit bloom words) */
++static Elf32_Sym* soinfo_gnu_lookup(soinfo* si, const char* name) {
++    unsigned h = gnuhash(name);
++    unsigned word = si->gnu_bloom[(h / 32) & si->gnu_maskwords_mask];
++    unsigned mask = (1u << (h % 32)) | (1u << ((h >> si->gnu_shift2) % 32));
++    if ((word & mask) != mask) {
++        return NULL;
++    }
++    unsigned n = si->gnu_bucket[h % si->gnu_nbucket];
++    if (n == 0) {
++        return NULL;
++    }
++    do {
++        Elf32_Sym* s = si->symtab + n;
++        if (((si->gnu_chain[n] ^ h) >> 1) == 0 &&
++            strcmp(si->strtab + s->st_name, name) == 0 && is_lookup_candidate(si, n)) {
++            TRACE_TYPE(LOOKUP, "FOUND %s in %s (%08x) %d (gnu)",
++                       name, si->name, s->st_value, s->st_size);
++            return s;
++        }
++    } while ((si->gnu_chain[n++] & 1) == 0);
++    return NULL;
++}
++
+ static Elf32_Sym* soinfo_elf_lookup(soinfo* si, unsigned hash, const char* name) {
++    if (si->has_gnu_hash) {
++        return soinfo_gnu_lookup(si, name);
++    }
+     Elf32_Sym* symtab = si->symtab;
+     const char* strtab = si->strtab;
+ 
+-    TRACE_TYPE(LOOKUP, "SEARCH %s in %s@0x%08x %08x %d",
+-               name, si->name, si->base, hash, hash % si->nbucket);
++    TRACE_TYPE(LOOKUP, "SEARCH %s in %s@0x%08x %08x",
++               name, si->name, si->base, hash);
+ 
+     for (unsigned n = si->bucket[hash % si->nbucket]; n != 0; n = si->chain[n]) {
+         Elf32_Sym* s = symtab + n;
+@@ -454,7 +501,7 @@
+         switch(ELF32_ST_BIND(s->st_info)){
+         case STB_GLOBAL:
+         case STB_WEAK:
+-            if (s->st_shndx == SHN_UNDEF) {
++            if (!is_lookup_candidate(si, n)) {
+                 continue;
+             }
+ 
+@@ -1298,6 +1345,97 @@
+     }
+ 
+     return return_value;
++}
++
++/* RELR: compressed relative relocations (only R_ARM_RELATIVE) */
++static void soinfo_relocate_relr(soinfo* si) {
++    Elf32_Addr* where = NULL;
++    for (size_t i = 0; i < si->relr_count; ++i) {
++        Elf32_Addr e = si->relr[i];
++        if ((e & 1) == 0) {
++            where = reinterpret_cast<Elf32_Addr*>(si->load_bias + e);
++            *where++ += si->load_bias;
++        } else {
++            Elf32_Addr* p = where;
++            for (e >>= 1; e != 0; e >>= 1, ++p) {
++                if (e & 1) {
++                    *p += si->load_bias;
++                }
++            }
++            where += 31;
++        }
++    }
++}
++
++static int32_t sleb128(const uint8_t** p, const uint8_t* end) {
++    uint32_t v = 0;
++    unsigned shift = 0;
++    uint8_t b;
++    do {
++        if (*p >= end) {
++            return 0;
++        }
++        b = *(*p)++;
++        v |= static_cast<uint32_t>(b & 0x7f) << shift;
++        shift += 7;
++    } while (b & 0x80);
++    if (shift < 32 && (b & 0x40)) {
++        v |= ~0u << shift;
++    }
++    return static_cast<int32_t>(v);
++}
++
++/* DT_ANDROID_REL: "APS2" packed relocations (bionic linker_reloc_iterators.h),
++ * unpacked in chunks into Elf32_Rel and handed to soinfo_relocate. */
++static int soinfo_relocate_packed(soinfo* si, soinfo* needed[]) {
++    const uint8_t* p = si->android_rel;
++    const uint8_t* end = p + si->android_rel_size;
++    if (si->android_rel_size < 4 || memcmp(p, "APS2", 4) != 0) {
++        DL_ERR("bad DT_ANDROID_REL in \"%s\"", si->name);
++        return -1;
++    }
++    p += 4;
++    const size_t kChunk = 512;
++    Elf32_Rel buf[kChunk];
++    size_t n = 0;
++    uint32_t left = static_cast<uint32_t>(sleb128(&p, end));
++    Elf32_Rel r;
++    r.r_offset = static_cast<Elf32_Addr>(sleb128(&p, end));
++    r.r_info = 0;
++    while (left > 0) {
++        uint32_t group_size = static_cast<uint32_t>(sleb128(&p, end));
++        uint32_t flags = static_cast<uint32_t>(sleb128(&p, end));
++        int32_t group_delta = 0;
++        if (flags & 2) {            // grouped by offset delta
++            group_delta = sleb128(&p, end);
++        }
++        if (flags & 1) {            // grouped by info
++            r.r_info = static_cast<Elf32_Word>(sleb128(&p, end));
++        }
++        if (flags & 8) {            // addends: not in REL
++            DL_ERR("RELA addends in DT_ANDROID_REL of \"%s\"", si->name);
++            return -1;
++        }
++        if (group_size == 0 || group_size > left) {
++            DL_ERR("corrupt DT_ANDROID_REL in \"%s\"", si->name);
++            return -1;
++        }
++        for (uint32_t i = 0; i < group_size; ++i) {
++            r.r_offset += (flags & 2) ? group_delta : sleb128(&p, end);
++            if (!(flags & 1)) {
++                r.r_info = static_cast<Elf32_Word>(sleb128(&p, end));
++            }
++            buf[n++] = r;
++            if (n == kChunk) {
++                if (soinfo_relocate(si, buf, n, needed)) {
++                    return -1;
++                }
++                n = 0;
++            }
++        }
++        left -= group_size;
++    }
++    return n ? soinfo_relocate(si, buf, n, needed) : 0;
+ }
+ 
+ static bool soinfo_link_image(soinfo* si) {
+@@ -1348,6 +1486,36 @@
+         case DT_STRTAB:
+             si->strtab = (const char *) (base + d->d_un.d_ptr);
+             break;
++        case 0x6ffffef5: /* DT_GNU_HASH */ {
++            unsigned* h = (unsigned *) (base + d->d_un.d_ptr);
++            si->gnu_nbucket = h[0];
++            unsigned symndx = h[1];
++            unsigned maskwords = h[2];        // power of two
++            si->gnu_shift2 = h[3];
++            si->gnu_bloom = h + 4;
++            si->gnu_bucket = si->gnu_bloom + maskwords;
++            si->gnu_chain = si->gnu_bucket + si->gnu_nbucket - symndx;
++            si->gnu_maskwords_mask = maskwords - 1;
++            si->has_gnu_hash = true;
++            break;
++        }
++        case 0x6ffffff0: /* DT_VERSYM */
++            si->versym = (Elf32_Half *) (base + d->d_un.d_ptr);
++            break;
++        case 0x6000000f: /* DT_ANDROID_REL */
++            si->android_rel = (const uint8_t *) (base + d->d_un.d_ptr);
++            break;
++        case 0x60000010: /* DT_ANDROID_RELSZ */
++            si->android_rel_size = d->d_un.d_val;
++            break;
++        case 36:         /* DT_RELR */
++        case 0x6fffe000: /* DT_ANDROID_RELR */
++            si->relr = (Elf32_Addr *) (base + d->d_un.d_ptr);
++            break;
++        case 35:         /* DT_RELRSZ */
++        case 0x6fffe001: /* DT_ANDROID_RELRSZ */
++            si->relr_count = d->d_un.d_val / sizeof(Elf32_Addr);
++            break;
+         case DT_SYMTAB:
+             si->symtab = (Elf32_Sym *) (base + d->d_un.d_ptr);
+             break;
+@@ -1477,7 +1645,7 @@
+         DL_ERR("linker cannot have DT_NEEDED dependencies on other libraries");
+         return false;
+     }
+-    if (si->nbucket == 0) {
++    if (si->nbucket == 0 && !si->has_gnu_hash) {
+         DL_ERR("empty/missing DT_HASH in \"%s\" (built with --hash-style=gnu?)", si->name);
+         return false;
+     }
+@@ -1540,6 +1708,16 @@
+         }
+     }
+ 
++    if (si->relr != NULL) {
++        DEBUG("[ relocating %s relr ]", si->name );
++        soinfo_relocate_relr(si);
++    }
++    if (si->android_rel != NULL) {
++        DEBUG("[ relocating %s android rel ]", si->name );
++        if (soinfo_relocate_packed(si, needed)) {
++            return false;
++        }
++    }
+     if (si->plt_rel != NULL) {
+         DEBUG("[ relocating %s plt ]", si->name );
+         if (soinfo_relocate(si, si->plt_rel, si->plt_rel_count, needed)) {
+--- a/linker/dlfcn.cpp
++++ b/linker/dlfcn.cpp
+@@ -244,4 +244,7 @@
+     load_bias: 0,
+     has_text_relocations: false,
+     has_DT_SYMBOLIC: true,
++    has_gnu_hash: false, gnu_nbucket: 0, gnu_bucket: 0, gnu_chain: 0,
++    gnu_maskwords_mask: 0, gnu_shift2: 0, gnu_bloom: 0, versym: 0,
++    android_rel: 0, android_rel_size: 0, relr: 0, relr_count: 0,
+ };

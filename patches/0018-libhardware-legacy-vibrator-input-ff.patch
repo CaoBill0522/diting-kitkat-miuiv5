@@ -1,0 +1,147 @@
+# project: hardware/libhardware_legacy
+diff --git a/vibrator/vibrator.c b/vibrator/vibrator.c
+--- a/vibrator/vibrator.c
++++ b/vibrator/vibrator.c
+@@ -17,12 +17,118 @@
+ #include "qemu.h"
+ 
+ #include <stdio.h>
++#include <string.h>
+ #include <unistd.h>
+ #include <fcntl.h>
+ #include <errno.h>
++#include <dirent.h>
++#include <pthread.h>
++#include <sys/ioctl.h>
++#include <linux/input.h>
+ 
+ #define THE_DEVICE "/sys/class/timed_output/vibrator/enable"
+ 
++/*
++ * diting: no timed_output. The haptics driver (qcom-hv-haptics) is an input
++ * force-feedback device; play an FF_CONSTANT effect of the requested length
++ * on it, like the stock vibrator HAL does.
++ */
++#define BITS_PER_LONG_ (sizeof(unsigned long) * 8)
++#define TEST_BIT(b, a) (((a)[(b) / BITS_PER_LONG_] >> ((b) % BITS_PER_LONG_)) & 1)
++
++static pthread_mutex_t ff_lock = PTHREAD_MUTEX_INITIALIZER;
++static int ff_fd = -1;
++static int ff_id = -1;
++
++/* called with ff_lock held */
++static int ff_open(void)
++{
++    DIR *d;
++    struct dirent *de;
++    char path[64];
++    unsigned long bits[(FF_MAX + 1 + BITS_PER_LONG_ - 1) / BITS_PER_LONG_];
++
++    if (ff_fd >= 0)
++        return ff_fd;
++    d = opendir("/dev/input");
++    if (!d)
++        return -1;
++    while ((de = readdir(d)) != NULL) {
++        int fd;
++        if (strncmp(de->d_name, "event", 5))
++            continue;
++        snprintf(path, sizeof(path), "/dev/input/%s", de->d_name);
++        fd = open(path, O_RDWR | O_CLOEXEC);
++        if (fd < 0)
++            continue;
++        memset(bits, 0, sizeof(bits));
++        if (ioctl(fd, EVIOCGBIT(EV_FF, sizeof(bits)), bits) > 0 &&
++                TEST_BIT(FF_CONSTANT, bits)) {
++            if (TEST_BIT(FF_GAIN, bits)) {
++                struct input_event ev;
++                memset(&ev, 0, sizeof(ev));
++                ev.type = EV_FF;
++                ev.code = FF_GAIN;
++                ev.value = 0x7fff;
++                write(fd, &ev, sizeof(ev));
++            }
++            ff_fd = fd;
++            ff_id = -1;
++            break;
++        }
++        close(fd);
++    }
++    closedir(d);
++    return ff_fd;
++}
++
++static int ff_play(int fd, int id, int value)
++{
++    struct input_event ev;
++    memset(&ev, 0, sizeof(ev));
++    ev.type = EV_FF;
++    ev.code = id;
++    ev.value = value;
++    return write(fd, &ev, sizeof(ev)) == sizeof(ev) ? 0 : -errno;
++}
++
++static int ff_vibrate(int timeout_ms)
++{
++    struct ff_effect e;
++    int fd, ret = 0;
++
++    pthread_mutex_lock(&ff_lock);
++    fd = ff_open();
++    if (fd < 0) {
++        ret = -ENODEV;
++        goto out;
++    }
++    if (ff_id >= 0)
++        ff_play(fd, ff_id, 0);
++    if (timeout_ms <= 0)
++        goto out;
++
++    memset(&e, 0, sizeof(e));
++    e.type = FF_CONSTANT;
++    e.id = ff_id;
++    e.u.constant.level = 0x7fff;
++    e.replay.length = timeout_ms > 0xffff ? 0xffff : timeout_ms;
++    if (ioctl(fd, EVIOCSFF, &e) < 0) {
++        /* the old effect may be gone; ask for a new one */
++        e.id = -1;
++        if (ioctl(fd, EVIOCSFF, &e) < 0) {
++            ret = -errno;
++            ff_id = -1;
++            goto out;
++        }
++    }
++    ff_id = e.id;
++    ret = ff_play(fd, ff_id, 1);
++out:
++    pthread_mutex_unlock(&ff_lock);
++    return ret;
++}
++
+ int vibrator_exists()
+ {
+     int fd;
+@@ -34,8 +140,12 @@
+ #endif
+ 
+     fd = open(THE_DEVICE, O_RDWR);
+-    if(fd < 0)
+-        return 0;
++    if(fd < 0) {
++        pthread_mutex_lock(&ff_lock);
++        fd = ff_open();
++        pthread_mutex_unlock(&ff_lock);
++        return fd >= 0;
++    }
+     close(fd);
+     return 1;
+ }
+@@ -53,7 +163,7 @@
+ 
+     fd = open(THE_DEVICE, O_RDWR);
+     if(fd < 0)
+-        return errno;
++        return ff_vibrate(timeout_ms) == 0 ? 0 : errno;
+ 
+     nwr = sprintf(value, "%d\n", timeout_ms);
+     ret = write(fd, value, nwr);

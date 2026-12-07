@@ -1,0 +1,16 @@
+# project: system/core
+diff --git a/cpio/mkbootfs.c b/cpio/mkbootfs.c
+index 3569e27..e5bf805 100644
+--- a/cpio/mkbootfs.c
++++ b/cpio/mkbootfs.c
+@@ -103,8 +103,8 @@ static void _eject(struct stat *s, char *out, int olen, char *data, unsigned dat
+            0x070701,
+            next_inode++,  //  s.st_ino,
+            s->st_mode,
+-           0, // s.st_uid,
+-           0, // s.st_gid,
++           s->st_uid,
++           s->st_gid,
+            1, // s.st_nlink,
+            0, // s.st_mtime,
+            datasize,

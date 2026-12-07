@@ -1,0 +1,9 @@
+# amd64 Trusty container for building AOSP 4.4.4 (needs JDK 6, 32-bit libs).
+FROM --platform=linux/amd64 ubuntu:14.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
+      openjdk-6-jdk git-core gnupg flex bison gperf build-essential zip curl zlib1g-dev \
+      libc6-dev-i386 lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z1-dev lib32stdc++6 \
+      libgl1-mesa-dev libxml2-utils xsltproc unzip python bc ccache rsync file \
+ && rm -rf /var/lib/apt/lists/*
+ENV USE_CCACHE=1 CCACHE_DIR=/srv/ccache LC_ALL=C
+WORKDIR /srv/aosp

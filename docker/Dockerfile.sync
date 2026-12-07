@@ -1,0 +1,7 @@
+# Native (arm64) container only for `repo sync`: modern python/git.
+FROM ubuntu:22.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      git python3 python-is-python3 curl ca-certificates lz4 cpio && rm -rf /var/lib/apt/lists/* \
+ && curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo && chmod +x /usr/local/bin/repo \
+ && git config --global user.name kk && git config --global user.email kk@localhost && git config --global color.ui false
+WORKDIR /srv/aosp

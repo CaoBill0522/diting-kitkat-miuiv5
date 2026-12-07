@@ -1,0 +1,25 @@
+# project: system/core
+diff --git a/healthd/BatteryMonitor.cpp b/healthd/BatteryMonitor.cpp
+index 688c7ff..4e1b594 100644
+--- a/healthd/BatteryMonitor.cpp
++++ b/healthd/BatteryMonitor.cpp
+@@ -240,6 +240,19 @@ bool BatteryMonitor::update(void) {
+         }
+     }
+ 
++    /* diting: without the ADSP firmware there is no power_supply class at
++     * all (battery and chargers come from pmic_glink). Report "on AC, no
++     * battery, 100%" so BatteryService does not shut down at level 0. */
++    if (mHealthdConfig->batteryCapacityPath.isEmpty() && mChargerNames.size() == 0) {
++        props.chargerAcOnline = true;
++        props.batteryPresent = false;
++        props.batteryLevel = 100;
++        props.batteryVoltage = 4000;
++        props.batteryTemperature = 250;
++        props.batteryStatus = BATTERY_STATUS_UNKNOWN;
++        props.batteryHealth = BATTERY_HEALTH_GOOD;
++    }
++
+     logthis = !healthd_board_battery_update(&props);
+ 
+     if (logthis) {

@@ -1,0 +1,77 @@
+# project: system/core
+diff --git a/liblog/logd_write.c b/liblog/logd_write.c
+index fff7cc4..0f47dc7 100644
+--- a/liblog/logd_write.c
++++ b/liblog/logd_write.c
+@@ -95,6 +95,46 @@ static int __write_to_log_kernel(log_id_t log_id, struct iovec *vec, size_t nr)
+     return ret;
+ }
+ 
++/* diting: the GKI 5.10 kernel has no logger driver (/dev/log/*). Send text
++ * logs to /dev/kmsg instead, one record per write(), and drop binary event
++ * logs. vec is [prio (1 byte), tag\0, msg\0]. */
++static int kmsg_fd = -1;
++
++static int __write_to_log_kmsg(log_id_t log_id, struct iovec *vec, size_t nr)
++{
++    static const char kmsg_level[] = {
++        /* UNKNOWN DEFAULT VERBOSE DEBUG INFO WARN ERROR FATAL SILENT */
++        '6', '6', '7', '7', '6', '4', '3', '2', '6'
++    };
++    char buf[1024];
++    const char *tag, *msg;
++    unsigned prio;
++    int len;
++    ssize_t ret;
++
++    if (log_id == LOG_ID_EVENTS || nr < 3 || kmsg_fd < 0)
++        return 0;
++    prio = *(const unsigned char *)vec[0].iov_base;
++    tag = (const char *)vec[1].iov_base;
++    msg = (const char *)vec[2].iov_base;
++    if (prio >= sizeof(kmsg_level))
++        prio = 0;
++
++    len = snprintf(buf, sizeof(buf), "<%c>%s: %s", kmsg_level[prio], tag, msg);
++    if (len < 0)
++        return -1;
++    if (len >= (int)sizeof(buf))
++        len = sizeof(buf) - 1;
++    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\0'))
++        len--;
++    if (len == 0)
++        return 0;
++    do {
++        ret = write(kmsg_fd, buf, len);
++    } while (ret < 0 && errno == EINTR);
++    return ret;
++}
++
+ static int __write_to_log_init(log_id_t log_id, struct iovec *vec, size_t nr)
+ {
+ #ifdef HAVE_PTHREADS
+@@ -118,6 +158,9 @@ static int __write_to_log_init(log_id_t log_id, struct iovec *vec, size_t nr)
+             log_fds[LOG_ID_RADIO] = -1;
+             log_fds[LOG_ID_EVENTS] = -1;
+             write_to_log = __write_to_log_null;
++            kmsg_fd = open("/dev/kmsg", O_WRONLY);
++            if (kmsg_fd >= 0)
++                write_to_log = __write_to_log_kmsg;
+         }
+ 
+         if (log_fds[LOG_ID_SYSTEM] < 0) {
+diff --git a/init/init.c b/init/init.c
+index bd7799e..6139311 100644
+--- a/init/init.c
++++ b/init/init.c
+@@ -875,6 +875,10 @@ static bool selinux_is_disabled(void)
+ {
+     char tmp[PROP_VALUE_MAX];
+ 
++    /* diting: never load a KitKat policy. In container mode it would replace
++     * the host's policy; natively there is no KitKat policy for SM8475. */
++    return true;
++
+     if (access("/sys/fs/selinux", F_OK) != 0) {
+         /* SELinux is not compiled into the kernel, or has been disabled
+          * via the kernel command line "selinux=0".

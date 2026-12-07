@@ -1,0 +1,118 @@
+# project: frameworks/base
+--- a/services/jni/com_android_server_AlarmManagerService.cpp
++++ b/services/jni/com_android_server_AlarmManagerService.cpp
+@@ -52,11 +52,23 @@
+ #ifndef TFD_TIMER_ABSTIME
+ #define TFD_TIMER_ABSTIME (1 << 0)
+ #endif
++#ifndef TFD_TIMER_CANCEL_ON_SET
++#define TFD_TIMER_CANCEL_ON_SET (1 << 1)
++#endif
+ 
+ namespace android {
+ 
+ static const int N_TYPES = 4;   /* RTC_WAKEUP, RTC, ELAPSED_WAKEUP, ELAPSED */
+ static int sTimerFds[N_TYPES] = { -1, -1, -1, -1 };
++/*
++ * /dev/alarm also told AlarmManagerService when the wall clock was set
++ * (ANDROID_ALARM_TIME_CHANGE_MASK), which makes it reschedule RTC alarms and
++ * send ACTION_TIME_SET. Here: a CLOCK_REALTIME timerfd armed far in the
++ * future with TFD_TIMER_CANCEL_ON_SET; a clock change cancels it, read()
++ * fails with ECANCELED and it is armed again (as Android 6.0 does).
++ */
++static int sTimeChangeFd = -1;
++static const uint32_t TIME_CHANGE_ID = N_TYPES;
+ 
+ static int timerfd_create_(int clockid, int flags)
+ {
+@@ -68,6 +80,15 @@
+     return syscall(__NR_timerfd_settime, fd, flags, n, o);
+ }
+ 
++static void arm_time_change(void)
++{
++    struct itimerspec spec;
++    memset(&spec, 0, sizeof(spec));
++    spec.it_value.tv_sec = 0x7fffffff;      /* 2038: far enough, still 32-bit time_t */
++    if (timerfd_settime_(sTimeChangeFd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &spec, NULL) < 0)
++        ALOGE("time change timer: %s", strerror(errno));
++}
++
+ static jint android_server_AlarmManagerService_setKernelTimezone(JNIEnv* env, jobject obj, jint fd, jint minswest)
+ {
+     struct timezone tz;
+@@ -111,6 +132,16 @@
+             return -1;
+         }
+     }
++    sTimeChangeFd = timerfd_create_(CLOCK_REALTIME, 0);
++    if (sTimeChangeFd >= 0) {
++        struct epoll_event ev;
++        memset(&ev, 0, sizeof(ev));
++        ev.events = EPOLLIN;
++        ev.data.u32 = TIME_CHANGE_ID;
++        if (epoll_ctl(epollfd, EPOLL_CTL_ADD, sTimeChangeFd, &ev) < 0)
++            ALOGE("epoll_ctl (time change): %s", strerror(errno));
++        arm_time_change();
++    }
+     ALOGI("using timerfd alarms (no /dev/alarm)");
+     return epollfd;
+ }
+@@ -122,6 +153,9 @@
+             close(sTimerFds[i]);
+         sTimerFds[i] = -1;
+     }
++    if (sTimeChangeFd >= 0)
++        close(sTimeChangeFd);
++    sTimeChangeFd = -1;
+     close(fd);
+ }
+ 
+@@ -145,11 +179,11 @@
+ 
+ static jint android_server_AlarmManagerService_waitForAlarm(JNIEnv* env, jobject obj, jint fd)
+ {
+-    struct epoll_event events[N_TYPES];
++    struct epoll_event events[N_TYPES + 1];
+     int n;
+ 
+     do {
+-        n = epoll_wait(fd, events, N_TYPES, -1);
++        n = epoll_wait(fd, events, N_TYPES + 1, -1);
+     } while (n < 0 && errno == EINTR);
+ 
+     if (n < 0) {
+@@ -160,6 +194,13 @@
+     int result = 0;
+     for (int i = 0; i < n; i++) {
+         uint32_t type = events[i].data.u32;
++        if (type == TIME_CHANGE_ID) {
++            uint64_t unused;
++            if (read(sTimeChangeFd, &unused, sizeof(unused)) < 0 && errno == ECANCELED)
++                result |= ANDROID_ALARM_TIME_CHANGE_MASK;
++            arm_time_change();
++            continue;
++        }
+         if (type >= (uint32_t)N_TYPES)
+             continue;
+         uint64_t expirations;
+--- a/core/jni/android_os_SystemClock.cpp
++++ b/core/jni/android_os_SystemClock.cpp
+@@ -65,8 +65,15 @@
+ 
+     fd = open("/dev/alarm", O_RDWR);
+     if(fd < 0) {
+-        ALOGW("Unable to open alarm driver: %s\n", strerror(errno));
+-        return -1;
++        /* diting: the GKI 5.10 kernel has no /dev/alarm (it set the system
++         * clock and the RTC). Set the system clock directly; the PMIC RTC is
++         * read-only to Linux on Qualcomm, so the time comes from the network
++         * again after a reboot. */
++        if (settimeofday(&tv, NULL) < 0) {
++            ALOGW("Unable to set time of day to %ld: %s\n", tv.tv_sec, strerror(errno));
++            return -1;
++        }
++        return 0;
+     }
+     ts.tv_sec = tv.tv_sec;
+     ts.tv_nsec = tv.tv_usec * 1000;

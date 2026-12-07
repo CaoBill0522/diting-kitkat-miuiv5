@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The front camera is a hole in the middle of the top edge, down to
+         117 px; stock (HyperOS DevicesAndroidOverlay) makes the status bar
+         exactly that tall: 117 px = 39 dp at 480 dpi. With KitKat's 25 dp the
+         hole sat below the status bar, over app content. -->
+    <dimen name="status_bar_height">39dp</dimen>
+</resources>

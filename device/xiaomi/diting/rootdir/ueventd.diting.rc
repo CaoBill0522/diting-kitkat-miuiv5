@@ -1,0 +1,11 @@
+/dev/dri/*                0666   system     graphics
+/dev/binderfs/*           0666   root       root
+/dev/kmsg                 0622   root       root
+# Adreno: kgsl and the DMA-BUF heaps its libgsl allocates from (stock modes)
+/dev/kgsl-3d0             0666   system     system
+/dev/qcom,system          0444   system     system
+/dev/system               0444   system     system
+# Bluetooth: QCA6490 UART and its power switch, driven by libbt-vendor in
+# the Bluetooth app (uid bluetooth)
+/dev/ttyHS0               0660   bluetooth  bluetooth
+/dev/btpower              0660   bluetooth  bluetooth

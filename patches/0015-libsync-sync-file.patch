@@ -1,0 +1,149 @@
+# project: system/core
+--- a/libsync/sync.c	2026-12-06 09:35:07
++++ b/libsync/sync.c	2026-12-06 09:54:38
+@@ -16,8 +16,11 @@
+  *  limitations under the License.
+  */
+ 
++#include <errno.h>
+ #include <fcntl.h>
++#include <poll.h>
+ #include <stdint.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ #include <linux/sync.h>
+@@ -27,18 +30,62 @@
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ 
++/*
++ * diting: the GKI 5.10 kernel has the upstream sync_file API (fences from
++ * kgsl, msm_drm): no SYNC_IOC_WAIT (a fence is waited for with poll()) and a
++ * different SYNC_IOC_MERGE. Try the old calls first, then the new ones.
++ */
++struct kk_sync_merge_data {
++    char name[32];
++    __s32 fd2;
++    __s32 fence;
++    __u32 flags;
++    __u32 pad;
++};
++#define KK_SYNC_IOC_MERGE _IOWR('>', 3, struct kk_sync_merge_data)
++
+ int sync_wait(int fd, int timeout)
+ {
+     __s32 to = timeout;
++    struct pollfd p;
++    int ret;
+ 
+-    return ioctl(fd, SYNC_IOC_WAIT, &to);
++    ret = ioctl(fd, SYNC_IOC_WAIT, &to);
++    if (ret == 0 || errno != ENOTTY)
++        return ret;
++
++    p.fd = fd;
++    p.events = POLLIN;
++    do {
++        p.revents = 0;
++        ret = poll(&p, 1, timeout);
++        if (ret > 0) {
++            if (p.revents & (POLLERR | POLLNVAL)) {
++                errno = EINVAL;
++                return -1;
++            }
++            return 0;
++        }
++        if (ret == 0) {
++            errno = ETIME;
++            return -1;
++        }
++    } while (errno == EINTR || errno == EAGAIN);
++    return -1;
+ }
+ 
+ int sync_merge(const char *name, int fd1, int fd2)
+ {
+     struct sync_merge_data data;
++    struct kk_sync_merge_data data2;
+     int err;
+ 
++    memset(&data2, 0, sizeof(data2));
++    data2.fd2 = fd2;
++    strlcpy(data2.name, name, sizeof(data2.name));
++    if (ioctl(fd1, KK_SYNC_IOC_MERGE, &data2) == 0)
++        return data2.fence;
++
+     data.fd2 = fd2;
+     strlcpy(data.name, name, sizeof(data.name));
+ 
+@@ -49,6 +96,60 @@
+     return data.fence;
+ }
+ 
++/* the upstream SYNC_IOC_FILE_INFO, converted to the old layout */
++struct kk_sync_fence_info {
++    char obj_name[32];
++    char driver_name[32];
++    __s32 status;
++    __u32 flags;
++    __u64 timestamp_ns;
++};
++struct kk_sync_file_info {
++    char name[32];
++    __s32 status;
++    __u32 flags;
++    __u32 num_fences;
++    __u32 pad;
++    __u64 sync_fence_info;
++};
++#define KK_SYNC_IOC_FILE_INFO _IOWR('>', 4, struct kk_sync_file_info)
++#define KK_MAX_FENCES 16
++
++static struct sync_fence_info_data *sync_file_info(int fd)
++{
++    struct kk_sync_file_info file;
++    struct kk_sync_fence_info fences[KK_MAX_FENCES];
++    struct sync_fence_info_data *info;
++    struct sync_pt_info *pt;
++    __u32 i;
++
++    memset(&file, 0, sizeof(file));
++    memset(fences, 0, sizeof(fences));
++    file.num_fences = KK_MAX_FENCES;
++    file.sync_fence_info = (__u64)(uintptr_t) fences;
++    if (ioctl(fd, KK_SYNC_IOC_FILE_INFO, &file) < 0)
++        return NULL;
++    if (file.num_fences > KK_MAX_FENCES)
++        file.num_fences = KK_MAX_FENCES;
++
++    info = malloc(sizeof(*info) + file.num_fences * sizeof(*pt));
++    if (info == NULL)
++        return NULL;
++    info->len = sizeof(*info) + file.num_fences * sizeof(*pt);
++    strlcpy(info->name, file.name, sizeof(info->name));
++    info->status = file.status;
++    pt = (struct sync_pt_info *) info->pt_info;
++    for (i = 0; i < file.num_fences; i++, pt++) {
++        memset(pt, 0, sizeof(*pt));
++        pt->len = sizeof(*pt);
++        strlcpy(pt->obj_name, fences[i].obj_name, sizeof(pt->obj_name));
++        strlcpy(pt->driver_name, fences[i].driver_name, sizeof(pt->driver_name));
++        pt->status = fences[i].status;
++        pt->timestamp_ns = fences[i].timestamp_ns;
++    }
++    return info;
++}
++
+ struct sync_fence_info_data *sync_fence_info(int fd)
+ {
+     struct sync_fence_info_data *info;
+@@ -62,7 +163,7 @@
+     err = ioctl(fd, SYNC_IOC_FENCE_INFO, info);
+     if (err < 0) {
+         free(info);
+-        return NULL;
++        return errno == ENOTTY ? sync_file_info(fd) : NULL;
+     }
+ 
+     return info;

@@ -1,0 +1,22 @@
+# project: hardware/libhardware_legacy
+diff --git a/wifi/wifi.c b/wifi/wifi.c
+index ff9357b..40352f2 100644
+--- a/wifi/wifi.c
++++ b/wifi/wifi.c
+@@ -245,6 +245,16 @@ int wifi_load_driver()
+     wifi_unload_driver();
+     return -1;
+ #else
++    /* diting: the driver is loaded at boot (init), but wlan0 only appears
++     * after the chip has finished cold-boot calibration (~10 s after boot).
++     * WifiService may ask for Wi-Fi earlier: wait for the interface. */
++    int count = 300; /* at most 60 seconds */
++    while (access("/sys/class/net/wlan0", F_OK) != 0 && count-- > 0)
++        usleep(200000);
++    if (count < 0) {
++        ALOGE("wlan0 did not appear");
++        return -1;
++    }
+     property_set(DRIVER_PROP_NAME, "ok");
+     return 0;
+ #endif

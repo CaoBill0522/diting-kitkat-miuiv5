@@ -1,0 +1,11 @@
+#!/bin/bash
+# adb wrapper: the adb server on this Mac crashes at startup now and then
+# (libunwind abort). Make sure a server is up (libusb backend) before running.
+export ADB_LIBUSB=1
+for i in $(seq 1 30); do
+    adb devices 2>/dev/null | grep -q "device$" && break
+    adb kill-server >/dev/null 2>&1
+    adb start-server >/dev/null 2>&1
+    sleep 1
+done
+exec adb -s ${SERIAL:-11207189} "$@"

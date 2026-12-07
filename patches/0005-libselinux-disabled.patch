@@ -1,0 +1,18 @@
+# project: external/libselinux
+diff --git a/src/enabled.c b/src/enabled.c
+index 569a7a0..8f33c4f 100644
+--- a/src/enabled.c
++++ b/src/enabled.c
+@@ -10,6 +10,12 @@
+ 
+ int is_selinux_enabled(void)
+ {
++#ifndef HOST
++	/* diting: KitKat userspace runs on a kernel whose SELinux is either
++	 * unloaded (native boot) or owned by the host Android (container).
++	 * KitKat never loads or uses a policy. */
++	return 0;
++#endif
+ 	char buf[BUFSIZ];
+ 	FILE *fp;
+ 	char *bufp;

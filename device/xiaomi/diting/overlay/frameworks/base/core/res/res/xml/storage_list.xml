@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- diting: internal emulated storage (/data/media through the sdcard FUSE
+     daemon, see init.diting.rc). No physical sdcard slot. -->
+<StorageList xmlns:android="http://schemas.android.com/apk/res/android">
+    <storage
+        android:storageDescription="@string/storage_internal"
+        android:emulated="true"
+        android:mtpReserve="100" />
+</StorageList>

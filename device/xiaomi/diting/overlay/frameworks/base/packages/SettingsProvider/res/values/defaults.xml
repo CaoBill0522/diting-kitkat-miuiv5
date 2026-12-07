@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- diting bring-up: no touch or power-key handling yet, so keep the screen
+     on (30 min timeout) and unlocked. -->
+<resources>
+    <integer name="def_screen_off_timeout">1800000</integer>
+    <bool name="def_stay_on_while_plugged_in">true</bool>
+</resources>

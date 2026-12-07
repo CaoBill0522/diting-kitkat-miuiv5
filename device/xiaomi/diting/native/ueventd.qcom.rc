@@ -1,0 +1,5 @@
+/dev/dri/*                0666   system     graphics
+/dev/kmsg                 0622   root       root
+/dev/ashmem               0666   root       root
+/dev/uinput               0660   system     input
+/dev/input/*              0660   root       input

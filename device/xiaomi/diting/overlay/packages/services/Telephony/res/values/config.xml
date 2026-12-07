@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The in-call mute button mutes through AudioManager (the audio HAL
+         tells kkagmd, which mutes the mic of the voice graph): libkkril has
+         no audio path of its own for RIL_REQUEST_SET_MUTE. -->
+    <bool name="send_mic_mute_to_AudioManager">true</bool>
+</resources>

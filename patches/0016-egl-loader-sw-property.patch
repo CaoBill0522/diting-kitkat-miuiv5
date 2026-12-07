@@ -1,0 +1,16 @@
+# project: frameworks/native
+--- a/opengl/libs/EGL/Loader.cpp	2026-12-06 09:56:25
++++ b/opengl/libs/EGL/Loader.cpp	2026-12-06 09:56:25
+@@ -85,6 +85,12 @@
+      */
+     char  prop[PROPERTY_VALUE_MAX];
+     int   result = -1;
++
++    /* diting: persist.kk.egl=sw selects the software renderer
++     * (libGLES_android) instead of the Adreno driver in /vendor/lib/egl */
++    property_get("persist.kk.egl",prop,"");
++    if (!strcmp(prop, "sw"))
++        return 0;
+ 
+     /* First, check for qemu=1 */
+     property_get("ro.kernel.qemu",prop,"0");

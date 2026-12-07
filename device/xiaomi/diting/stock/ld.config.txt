@@ -1,0 +1,40 @@
+# Linker namespaces for the stock vendor audio helpers that run in the
+# read-only stock tree (see native/kkstock.sh). A cut-down version of what
+# stock linkerconfig generates: vendor code sees /vendor, /odm and the VNDK
+# v31 libraries, and gets only the LLNDK libraries from /system, so the old
+# VNDK libc++/libbase never meet the newer system copies.
+dir.vendor = /vendor/bin/
+dir.vendor = /odm/bin/
+dir.vendor = /data/kk/
+dir.system = /system/bin/
+
+[vendor]
+additional.namespaces = system,vndk
+
+namespace.default.isolated = true
+namespace.default.search.paths = /odm/${LIB}
+namespace.default.search.paths += /vendor/${LIB}
+namespace.default.search.paths += /vendor/${LIB}/hw
+namespace.default.permitted.paths = /odm
+namespace.default.permitted.paths += /vendor
+namespace.default.permitted.paths += /data
+namespace.default.links = system,vndk
+namespace.default.link.system.shared_libs = libc.so:libm.so:libdl.so:libdl_android.so:liblog.so:libvndksupport.so:libcgrouprc.so:libsync.so:libbinder_ndk.so:libselinux.so:libnativewindow.so:libandroid_net.so:libmediandk.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libvulkan.so:libft2.so
+namespace.default.link.vndk.allow_all_shared_libs = true
+
+namespace.vndk.isolated = true
+namespace.vndk.search.paths = /apex/com.android.vndk.v31/${LIB}
+namespace.vndk.permitted.paths = /apex/com.android.vndk.v31
+namespace.vndk.links = default,system
+namespace.vndk.link.default.allow_all_shared_libs = true
+namespace.vndk.link.system.shared_libs = libc.so:libm.so:libdl.so:libdl_android.so:liblog.so:libvndksupport.so:libcgrouprc.so:libsync.so:libbinder_ndk.so:libselinux.so:libnativewindow.so:libandroid_net.so:libmediandk.so:libEGL.so:libGLESv1_CM.so:libGLESv2.so:libGLESv3.so:libvulkan.so:libft2.so
+
+namespace.system.isolated = false
+namespace.system.search.paths = /system/${LIB}
+namespace.system.search.paths += /apex/com.android.runtime/${LIB}
+
+[system]
+namespace.default.isolated = false
+namespace.default.search.paths = /system/${LIB}
+namespace.default.search.paths += /system_ext/${LIB}
+namespace.default.search.paths += /apex/com.android.runtime/${LIB}

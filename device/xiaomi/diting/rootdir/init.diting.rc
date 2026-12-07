@@ -1,0 +1,185 @@
+# Device init for diting, imported by KitKat's stock init.rc as
+# /init.${ro.hardware}.rc (androidboot.hardware=diting on the kernel command
+# line). The native boot runs everything from the ramdisk: /system is part of
+# it and /data, /cache are RAM (tmpfs) for now.
+
+on init
+    # libhardware_legacy's wifi.c names the interface from this property
+    # (default "sta"): it writes ctrl_interface and connects to
+    # @android:wpa_<iface> with it.
+    setprop wifi.interface wlan0
+
+    # Emulated primary storage (as on hammerhead): /data/media served by the
+    # sdcard FUSE daemon at /mnt/shell/emulated, zygote bind-mounts the
+    # user's part at /storage/emulated/<user> for each app. MIUI apps use
+    # /storage/sdcard0 and /sdcard: both point at the legacy view.
+    # (Environment.getLegacyExternalStorageDirectory() in zygote dereferences
+    # EXTERNAL_STORAGE unchecked: it must be set.)
+    mkdir /mnt/shell/emulated 0700 shell shell
+    mkdir /storage/emulated 0555 root root
+    export EXTERNAL_STORAGE /storage/emulated/legacy
+    export EMULATED_STORAGE_SOURCE /mnt/shell/emulated
+    export EMULATED_STORAGE_TARGET /storage/emulated
+    symlink /storage/emulated/legacy /sdcard
+    symlink /storage/emulated/legacy /mnt/sdcard
+    symlink /storage/emulated/legacy /storage/sdcard0
+    symlink /mnt/shell/emulated/0 /storage/emulated/legacy
+
+    # binder: the GKI kernel only has binderfs.
+    mkdir /dev/binderfs 0755 root root
+    mount binder binder /dev/binderfs
+    chmod 0666 /dev/binderfs/binder
+    symlink /dev/binderfs/binder /dev/binder
+
+    # USB gadget for adb (configfs + FunctionFS, high-speed only because
+    # KitKat's adbd writes no SuperSpeed descriptors). usbbind binds it.
+    mount configfs none /config
+    mkdir /config/usb_gadget/g1 0770 shell shell
+    write /config/usb_gadget/g1/idVendor 0x18d1
+    write /config/usb_gadget/g1/idProduct 0x4ee7
+    write /config/usb_gadget/g1/bcdDevice 0x0404
+    write /config/usb_gadget/g1/bcdUSB 0x0200
+    write /config/usb_gadget/g1/max_speed high-speed
+    mkdir /config/usb_gadget/g1/strings/0x409 0770
+    write /config/usb_gadget/g1/strings/0x409/serialnumber kk-diting
+    write /config/usb_gadget/g1/strings/0x409/manufacturer Xiaomi
+    write /config/usb_gadget/g1/strings/0x409/product KitKat-diting
+    mkdir /config/usb_gadget/g1/configs/b.1 0770
+    mkdir /config/usb_gadget/g1/configs/b.1/strings/0x409 0770
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration adb
+    write /config/usb_gadget/g1/configs/b.1/MaxPower 500
+    mkdir /config/usb_gadget/g1/functions/ffs.adb 0770
+    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
+    mkdir /dev/usb-ffs 0770 shell shell
+    mkdir /dev/usb-ffs/adb 0770 shell shell
+    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000
+
+    # Stock firmware (modem partition), mounted by /kk/rproc.sh.
+    mkdir /firmware 0771 system system
+    # Bluetooth firmware (bluetooth_a, vfat): libbt-vendor reads it as the
+    # bluetooth user.
+    mkdir /bt_firmware 0771 system system
+
+on fs
+    # /data is mounted by kkshim before init starts: the opcust partition
+    # (ext4 "kkdata", persistent) or tmpfs. /cache stays in RAM.
+    mount tmpfs tmpfs /cache nosuid nodev mode=0770,uid=1000,gid=2001
+    mount vfat /dev/block/platform/soc/by-name/bluetooth_a /bt_firmware ro uid=1002,gid=3002,dmask=0227,fmask=0337
+
+on post-fs-data
+    mkdir /data/media 0770 media_rw media_rw
+
+    # Normally vold sets these after mounting /data.
+    setprop vold.post_fs_data_done 1
+
+on boot
+    # Bring-up: never autosuspend (adb over USB, no power key handling yet).
+    write /sys/power/wake_lock kk_bringup
+
+    # Start adbd via init.usb.rc.
+    setprop sys.usb.config adb
+
+    # gralloc lights the panel at start-up; system_server's lights HAL
+    # (lights.diting) sets the brightness from then on.
+    chown system system /sys/class/backlight/panel0-backlight/brightness
+    chmod 0664 /sys/class/backlight/panel0-backlight/brightness
+
+    # Torch: LightsService (setFlashlightEnabled, patched by torch_leds.sh)
+    # sets the PMIC flash LED current and fires them with switch_0.
+    chown system system /sys/class/leds/led:torch_0/brightness
+    chown system system /sys/class/leds/led:torch_1/brightness
+    chown system system /sys/class/leds/led:switch_0/brightness
+
+# Bind the gadget to the controller once adbd has written its descriptors and
+# keep it bound (forces peripheral mode without the ADSP; rebinds when the
+# ADSP's Type-C handling re-creates the controller).
+service usbbind /system/bin/sh /usbbind.sh
+    class core
+
+# kkshim reboots after 90 s unless /dev/.kk_keep exists (dead man's switch
+# for failed boots). A running adbd disarms it: from there the phone can be
+# reached and rebooted from the computer, and a first boot (dexopt of every
+# app, MIUI) takes longer than 90 s to sys.boot_completed.
+on property:init.svc.adbd=running
+    write /dev/.kk_keep 1
+
+on property:sys.boot_completed=1
+    write /dev/.kk_keep 1
+
+# Wi-Fi (QCA6490): driver up at boot, wlan0 stays; the framework starts
+# wpa_supplicant and dhcpcd by name.
+on post-fs-data
+    mkdir /data/misc/wifi 0770 wifi wifi
+    mkdir /data/misc/wifi/sockets 0770 wifi wifi
+    mkdir /data/misc/dhcp 0770 dhcp dhcp
+    chown dhcp dhcp /data/misc/dhcp
+
+service wlan /system/bin/sh /kk/wlan.sh
+    class core
+    oneshot
+
+service wpa_supplicant /system/bin/wpa_supplicant -iwlan0 -Dnl80211 -c/data/misc/wifi/wpa_supplicant.conf -O/data/misc/wifi/sockets -e/data/misc/wifi/entropy.bin -g@android:wpa_wlan0
+    class main
+    socket wpa_wlan0 dgram 660 wifi wifi
+    disabled
+    oneshot
+
+service dhcpcd_wlan0 /system/bin/dhcpcd -aABDKL
+    class main
+    disabled
+    oneshot
+
+service iprenew_wlan0 /system/bin/dhcpcd -n
+    class main
+    disabled
+    oneshot
+
+# Remote processors (ADSP: battery/charger, Type-C, audio). kkpdmapper is the
+# protection-domain mapper the kernel's PDR client needs; rproc.sh mounts the
+# firmware, starts the ADSP, then healthd (disabled in init.rc by mkboot.sh)
+# once the battery exists, then loads the audio modules.
+service kkpdmapper /sbin/kkpdmapper
+    class core
+
+# Audio through the stock AGM stack in a read-only stock tree (kkaudio.sh);
+# started by rproc.sh once the sound card is up.
+service kkaudio /system/bin/sh /kk/kkaudio.sh
+    class core
+    disabled
+    oneshot
+
+# Sensor Core on the SLPI + stock sscrpcd for sensors.diting (kksensors.sh);
+# started by rproc.sh after kkaudio (which mounts the stock tree).
+service kksensors /system/bin/sh /kk/kksensors.sh
+    class core
+    disabled
+    oneshot
+
+# Modem (MPSS) with the stock rmt_storage (EFS on the real partitions)
+# and tftp_server (kkmodem.sh); started by rproc.sh after kksensors.
+service kkmodem /system/bin/sh /kk/kkmodem.sh
+    class core
+    disabled
+    oneshot
+
+# Mobile data: the stock netmgrd for IPA/rmnet
+# (kkdata.sh); started by rproc.sh after kkmodem.
+service kkdata /system/bin/sh /kk/kkdata.sh
+    class core
+    disabled
+    oneshot
+
+service kkadsp /system/bin/sh /kk/rproc.sh
+    class core
+    disabled
+    oneshot
+
+on post-fs-data
+    start kkpdmapper
+    start kkadsp
+
+# FUSE view of /data/media for the emulated primary storage (see on init).
+# class main, not late_start: late_start starts on "nonencrypted", which only
+# fs_mgr's mount_all triggers, and kkshim mounts /data here.
+service sdcard /system/bin/sdcard -u 1023 -g 1023 -l /data/media /mnt/shell/emulated
+    class main

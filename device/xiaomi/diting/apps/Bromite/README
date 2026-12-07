@@ -1,0 +1,10 @@
+Bromite 81.0.4044.127 arm_ChromePublic.apk (Chromium 81, the last Chromium
+for Android 4.4), from https://github.com/bromite/bromite/releases/tag/81.0.4044.127,
+sha256 checked against brm_81.0.4044.127.sha256.txt.
+
+Installed as a system app (patchrom/diting/customize_zip.sh): /data is only
+~400 MB. Its libs (libchrome.so etc.) go to /system/vendor/lib, NOT
+/system/lib: Chromium's crazy linker hands any path starting with "/system/"
+to the system linker and then fails ("No RELRO sharing with system
+libraries"); /vendor is a symlink to /system/vendor, and the path it sees
+is /vendor/lib/... . Package name org.bromite.bromite.

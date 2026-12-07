@@ -1,0 +1,20 @@
+# Never publish: device backups (EFS/modem NV with IMEI, persist with
+# calibration and keys, stock partition images)
+/backup/
+# Build outputs and stock partition dumps
+/out/
+/stock/
+/probe/*
+!/probe/*.c
+# Proprietary vendor files (extracted from the stock firmware, see BLOBS.md)
+/device/xiaomi/diting/gpu/firmware/
+/device/xiaomi/diting/gpu/proprietary/
+/device/xiaomi/diting/wlan/firmware/
+/device/xiaomi/diting/audio/firmware/
+/device/xiaomi/diting/modules/**/*.ko
+/device/xiaomi/diting/apps/Bromite/*.apk
+# Built from shim/ by tools/build-native.sh
+/device/xiaomi/diting/stock/bin/
+.DS_Store
+*.pyc
+__pycache__/

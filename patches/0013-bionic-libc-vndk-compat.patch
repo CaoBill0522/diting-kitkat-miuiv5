@@ -1,0 +1,242 @@
+# project: bionic
+--- a/libc/Android.mk
++++ b/libc/Android.mk
+@@ -238,6 +238,7 @@
+     bionic/statvfs.cpp \
+     bionic/strerror.cpp \
+     bionic/strerror_r.cpp \
++    bionic/kk_vndk_compat.c \
+     bionic/strsignal.cpp \
+     bionic/stubs.cpp \
+     bionic/sysconf.cpp \
+--- /dev/null
++++ b/libc/bionic/kk_vndk_compat.c
+@@ -0,0 +1,228 @@
++/*
++ * diting: libc entry points that libraries built for newer Android (the
++ * stock Adreno GLES driver, VNDK v31 libc++) import and KitKat's bionic does
++ * not export. The LP32 bionic ABI (struct layouts, FILE, pthread types) did
++ * not change after KitKat, so these are thin wrappers around what KitKat has.
++ * Locale support is the "C" locale only, like the rest of this libc.
++ *
++ * <stdlib.h> is deliberately not included: it defines rand/srand/atof/strtof
++ * as static inlines, which this file exports as real functions.
++ */
++#include <errno.h>
++#include <pthread.h>
++#include <semaphore.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/types.h>
++#include <time.h>
++#include <unistd.h>
++
++extern double strtod(const char*, char**);
++extern long long strtoll(const char*, char**, int);
++extern unsigned long long strtoull(const char*, char**, int);
++extern long lrand48(void);
++extern void srand48(long);
++extern void* malloc(size_t);
++extern void free(void*);
++extern void* __mmap2(void*, size_t, int, int, int, size_t);
++
++/* stdio: newer bionic exports the standard streams as variables */
++#undef stdin
++#undef stdout
++#undef stderr
++FILE* stdin = &__sF[0];
++FILE* stdout = &__sF[1];
++FILE* stderr = &__sF[2];
++
++/* _FORTIFY_SOURCE entry points */
++size_t __fwrite_chk(const void* buf, size_t size, size_t count, FILE* fp, size_t buf_size) {
++    (void) buf_size;
++    return fwrite(buf, size, count, fp);
++}
++ssize_t __write_chk(int fd, const void* buf, size_t count, size_t buf_size) {
++    (void) buf_size;
++    return write(fd, buf, count);
++}
++ssize_t __read_chk(int fd, void* buf, size_t count, size_t buf_size) {
++    (void) buf_size;
++    return read(fd, buf, count);
++}
++
++char* __strncpy_chk2(char* dst, const char* src, size_t n, size_t dst_len, size_t src_len) {
++    (void) dst_len; (void) src_len;
++    return strncpy(dst, src, n);
++}
++
++/* stdlib functions KitKat only has as header inlines */
++double atof(const char* s) { return strtod(s, NULL); }
++int rand(void) { return (int) lrand48(); }
++void srand(unsigned seed) { srand48(seed); }
++float strtof(const char* s, char** end) { return (float) strtod(s, end); }
++
++/* 64-bit offsets (off_t is 32-bit here) */
++int fseeko64(FILE* fp, off64_t off, int whence) {
++    if (off != (off_t) off) {
++        errno = EOVERFLOW;
++        return -1;
++    }
++    return fseeko(fp, (off_t) off, whence);
++}
++off64_t ftello64(FILE* fp) { return ftello(fp); }
++void* mmap64(void* addr, size_t size, int prot, int flags, int fd, off64_t off) {
++    if (off < 0 || (off & 4095) != 0) {
++        errno = EINVAL;
++        return (void*) -1;
++    }
++    return __mmap2(addr, size, prot, flags, fd, (size_t) (off >> 12));
++}
++
++char* __gnu_strerror_r(int err, char* buf, size_t n) {
++    strerror_r(err, buf, n);
++    return buf;
++}
++
++void android_set_abort_message(const char* msg) { (void) msg; }
++
++/* absolute CLOCK_MONOTONIC deadline -> CLOCK_REALTIME for sem_timedwait */
++int sem_timedwait_monotonic_np(sem_t* sem, const struct timespec* abs) {
++    struct timespec mono, real, t;
++    clock_gettime(CLOCK_MONOTONIC, &mono);
++    clock_gettime(CLOCK_REALTIME, &real);
++    t.tv_sec = real.tv_sec + (abs->tv_sec - mono.tv_sec);
++    t.tv_nsec = real.tv_nsec + (abs->tv_nsec - mono.tv_nsec);
++    while (t.tv_nsec < 0) { t.tv_nsec += 1000000000; t.tv_sec--; }
++    while (t.tv_nsec >= 1000000000) { t.tv_nsec -= 1000000000; t.tv_sec++; }
++    return sem_timedwait(sem, &t);
++}
++
++/* thread_local destructors (libc++ __cxa_thread_atexit) */
++struct kk_tdtor { void (*fn)(void*); void* obj; struct kk_tdtor* next; };
++static pthread_key_t kk_tdtor_key;
++static pthread_once_t kk_tdtor_once = PTHREAD_ONCE_INIT;
++static void kk_tdtor_run(void* p) {
++    struct kk_tdtor* d = (struct kk_tdtor*) p;
++    while (d != NULL) {
++        struct kk_tdtor* next = d->next;
++        d->fn(d->obj);
++        free(d);
++        d = next;
++    }
++}
++static void kk_tdtor_init(void) { pthread_key_create(&kk_tdtor_key, kk_tdtor_run); }
++int __cxa_thread_atexit_impl(void (*fn)(void*), void* obj, void* dso) {
++    (void) dso;
++    pthread_once(&kk_tdtor_once, kk_tdtor_init);
++    struct kk_tdtor* d = (struct kk_tdtor*) malloc(sizeof(*d));
++    if (d == NULL) return -1;
++    d->fn = fn;
++    d->obj = obj;
++    d->next = (struct kk_tdtor*) pthread_getspecific(kk_tdtor_key);
++    pthread_setspecific(kk_tdtor_key, d);
++    return 0;
++}
++
++/* POSIX 2008 locales: only "C" */
++typedef void* kk_locale_t;
++#define KK_GLOBAL_LOCALE ((kk_locale_t) -1L)
++static char kk_c_locale;
++static kk_locale_t kk_thread_locale;     /* NULL = global (no ELF TLS here; one "C" locale anyway) */
++kk_locale_t newlocale(int mask, const char* name, kk_locale_t base) {
++    (void) mask; (void) name; (void) base;
++    return &kk_c_locale;
++}
++void freelocale(kk_locale_t l) { (void) l; }
++kk_locale_t uselocale(kk_locale_t l) {
++    kk_locale_t old = kk_thread_locale ? kk_thread_locale : KK_GLOBAL_LOCALE;
++    if (l != NULL) kk_thread_locale = (l == KK_GLOBAL_LOCALE) ? NULL : l;
++    return old;
++}
++struct kk_lconv {
++    char* decimal_point; char* thousands_sep; char* grouping; char* int_curr_symbol;
++    char* currency_symbol; char* mon_decimal_point; char* mon_thousands_sep;
++    char* mon_grouping; char* positive_sign; char* negative_sign;
++    char int_frac_digits, frac_digits, p_cs_precedes, p_sep_by_space, n_cs_precedes,
++         n_sep_by_space, p_sign_posn, n_sign_posn, int_p_cs_precedes, int_p_sep_by_space,
++         int_n_cs_precedes, int_n_sep_by_space, int_p_sign_posn, int_n_sign_posn;
++};
++static struct kk_lconv kk_lconv_c = {
++    ".", "", "", "", "", "", "", "", "", "",
++    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127
++};
++struct kk_lconv* localeconv(void) { return &kk_lconv_c; }
++size_t __ctype_get_mb_cur_max(void) { return 1; }
++double strtod_l(const char* s, char** e, kk_locale_t l) { (void) l; return strtod(s, e); }
++float strtof_l(const char* s, char** e, kk_locale_t l) { (void) l; return strtof(s, e); }
++long double strtold_l(const char* s, char** e, kk_locale_t l) { (void) l; return strtod(s, e); }
++long long strtoll_l(const char* s, char** e, int b, kk_locale_t l) { (void) l; return strtoll(s, e, b); }
++unsigned long long strtoull_l(const char* s, char** e, int b, kk_locale_t l) { (void) l; return strtoull(s, e, b); }
++
++/* wide characters, single-byte "C" locale */
++int iswblank(__WINT_TYPE__ c) { return c == ' ' || c == '\t'; }
++int mbtowc(wchar_t* pwc, const char* s, size_t n) {
++    if (s == NULL) return 0;
++    if (n == 0) return -1;
++    if (pwc != NULL) *pwc = (unsigned char) *s;
++    return *s != 0;
++}
++size_t mbsnrtowcs(wchar_t* dst, const char** src, size_t nmc, size_t len, void* ps) {
++    (void) ps;
++    const unsigned char* s = (const unsigned char*) *src;
++    size_t i = 0;
++    for (; i < nmc && (dst == NULL || i < len); ++i) {
++        if (dst != NULL) dst[i] = s[i];
++        if (s[i] == 0) {
++            if (dst != NULL) *src = NULL;
++            return i;
++        }
++    }
++    if (dst != NULL) *src = (const char*) s + i;
++    return i;
++}
++size_t wcsnrtombs(char* dst, const wchar_t** src, size_t nwc, size_t len, void* ps) {
++    (void) ps;
++    const wchar_t* s = *src;
++    size_t i = 0;
++    for (; i < nwc && (dst == NULL || i < len); ++i) {
++        if ((unsigned) s[i] > 255) {
++            errno = EILSEQ;
++            return (size_t) -1;
++        }
++        if (dst != NULL) dst[i] = (char) s[i];
++        if (s[i] == 0) {
++            if (dst != NULL) *src = NULL;
++            return i;
++        }
++    }
++    if (dst != NULL) *src = s + i;
++    return i;
++}
++/* wcsto*: narrow the (ASCII) number, convert, map the end pointer back */
++static size_t kk_narrow(const wchar_t* w, char* buf, size_t n) {
++    size_t i = 0;
++    while (i + 1 < n && w[i] != 0 && (unsigned) w[i] < 128) { buf[i] = (char) w[i]; i++; }
++    buf[i] = 0;
++    return i;
++}
++float wcstof(const wchar_t* w, wchar_t** end) {
++    char buf[128], *e;
++    kk_narrow(w, buf, sizeof(buf));
++    float v = (float) strtod(buf, &e);
++    if (end != NULL) *end = (wchar_t*) w + (e - buf);
++    return v;
++}
++long long wcstoll(const wchar_t* w, wchar_t** end, int base) {
++    char buf[128], *e;
++    kk_narrow(w, buf, sizeof(buf));
++    long long v = strtoll(buf, &e, base);
++    if (end != NULL) *end = (wchar_t*) w + (e - buf);
++    return v;
++}
++unsigned long long wcstoull(const wchar_t* w, wchar_t** end, int base) {
++    char buf[128], *e;
++    kk_narrow(w, buf, sizeof(buf));
++    unsigned long long v = strtoull(buf, &e, base);
++    if (end != NULL) *end = (wchar_t*) w + (e - buf);
++    return v;
++}
