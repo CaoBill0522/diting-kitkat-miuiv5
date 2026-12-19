@@ -7,8 +7,10 @@
 > small shims. Display (Adreno 730 GLES), touch, Wi-Fi, Bluetooth (A2DP),
 > speaker and mic, sensors with auto-brightness, torch, vibration, SIM,
 > LTE registration, mobile data and outgoing calls work. Work in progress,
-> paused 2026-12-06. Proprietary files and device backups are **not** in this
-> repository (see [BLOBS.md](BLOBS.md)). Status and to-do: [STATUS.md](STATUS.md).
+> paused 2026-12-06. Proprietary files the build needs are included (see
+> [BLOBS.md](BLOBS.md)); prebuilt images are in the
+> [v0.1-20261206 release](https://github.com/CaoBill0522/diting-kitkat-miuiv5/releases/tag/v0.1-20261206).
+> Device backups are never published. Status and to-do: [STATUS.md](STATUS.md).
 > Full engineering log: [PLAN.md](PLAN.md).
 
 在小米 12T Pro / 红米 K50 至尊版（代号 `diting`，骁龙 8+ Gen 1，SM8475）上，
@@ -87,7 +89,7 @@ vendor 接起来。
 | `tools/` | 打包/部署：`mkboot.sh`、`mksystem.sh`、`mkmiui.sh`、`kksys-write.sh`、`miui-deploy.sh`、`kkboot.sh`、`build-native.sh` |
 | `tools/mkbootimg` | AOSP mkbootimg（git submodule） |
 | `docker/` | 编译容器：Ubuntu 14.04 + OpenJDK 6（编 KitKat）、repo sync 容器 |
-| `probe/` | 早期探测小程序源码 |
+| `probe/` | 早期探测程序的源码，以及预编译的 arm64 辅助程序 |
 
 ## 怎么编译（简要）
 
@@ -116,8 +118,15 @@ fastboot boot out/boot/kk-boot.img
 ## 没有包含的东西
 
 - `backup/`：原厂分区备份（EFS/modem NV 含 IMEI、persist 含校准和密钥）——**绝不公开**。
-- `out/`、`stock/`：编译产物、原厂分区解包。
-- 闭源固件、内核模块、Adreno 库、Bromite apk：版权属于各自厂商，见 [BLOBS.md](BLOBS.md)。
+- `out/logs/`：调试日志，含个人设备和网络信息，不公开。
+
+## 预编译文件和闭源文件
+
+- 编译需要的闭源固件、内核模块、Adreno 库和 Bromite apk 已经在仓库里，来源见 [BLOBS.md](BLOBS.md)。
+  它们的版权属于各自的厂商。
+- 编译产物（boot 镜像、MIUI 系统镜像、`out/` 的其余部分）和原厂解包（`stock/`）在
+  Release [v0.1-20261206](https://github.com/CaoBill0522/diting-kitkat-miuiv5/releases/tag/v0.1-20261206)。
+  恢复方法见 BLOBS.md。
 
 ## 致谢 / 上游
 

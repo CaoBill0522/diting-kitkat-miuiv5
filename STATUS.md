@@ -11,7 +11,7 @@
 
 ## 最新一次改动还没验证
 
-1. **新的 boot 镜像没启动过**：`out/boot/kk-boot.img`（本地，未上传），包含
+1. **新的 boot 镜像没启动过**：`out/boot/kk-boot.img`（Release v0.1-20261206 里也有一份），包含
    - 新 `kkagmd`（通话 voice 图、听筒/免提切换、静音、通话音量）
    - 新 `kkaudio.sh`（CS35L41 功放 DSP 保护：固件放进 ramdisk `/lib/firmware`，
      开机读 persist 的 `audio/crus_calr.txt` 校准值，再切 DSP 模式）

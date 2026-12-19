@@ -1,8 +1,9 @@
-# 闭源文件（不在仓库里）
+# 闭源文件
 
-这些文件是从原厂 HyperOS（`diting`，Android 13/15 vendor）里提取的，版权属于
-Qualcomm / Xiaomi / Cirrus Logic 等，所以没有放进公开仓库。`.gitignore` 排除了它们。
-要重新编译，需要自己从**自己手机的**原厂分区（或官方线刷包）里提取，放到下面的位置。
+下面这些文件是从原厂 HyperOS 里提取的（`diting`，Android 13/15 vendor），版权属于
+Qualcomm / Xiaomi / Cirrus Logic 等各自的厂商。自 2026-12-18 起，它们已经**放进仓库**，
+位置见下表，只为方便编译这个项目。换机型或换固件版本时，要从对应的原厂分区
+（或官方线刷包）里重新提取。
 
 | 仓库里的位置 | 文件 | 原厂来源 | 用途 / 谁用 |
 |---|---|---|---|
@@ -26,13 +27,26 @@ AGM/PAL 音频栈（kkagmd 链接 `libagmmixer`）、`sscrpcd`、`rmt_storage`�
 64 位运行时（bionic、linker64、VNDK v31 库）由 `tools/kkaudio-provision.sh` /
 `tools/kkstock32-provision.sh` 从原厂 APEX 里抽到 `/data/kkapex`。
 
-## 编译产物（也不在仓库里，自己编）
+## 预编译的辅助程序（也在仓库里）
 
 - `device/xiaomi/diting/stock/bin/`：`kkagmd`, `kkchroot`, `kkdm`, `kklogd`, `libagmclient.so`
 - `probe/`：`kkshim`, `kkpdmapper`, `libkknetd.so`, `kkqmi` 等
 
-都由 `tools/build-native.sh` 用 NDK 从 `device/xiaomi/diting/shim/`、`ril/` 编出来。
+源码改了以后要重新编：都由 `tools/build-native.sh` 用 NDK 从 `device/xiaomi/diting/shim/`、`ril/` 编出来。
 `libagmclient.so` 和 kkagmd 需要链接原厂的 `libagm.so`、`libagmmixer.so`（从 `vendor_a:/lib64/` 拷到 `out/stocklibs/`）。
+
+## 大文件：GitHub Release
+
+`out/`（编译产物）和 `stock/`（原厂 boot / vendor_boot 解包）太大，不适合放进 git，
+已上传到 Release [v0.1-20261206](https://github.com/CaoBill0522/diting-kitkat-miuiv5/releases/tag/v0.1-20261206)。
+其中包括 `kk-boot.img`、`kk-boot-ramsys.img`、`kksystem.img.gz`、`out-boot-all.tar`、
+`out-misc.tar.gz`、`stock-dumps.tar.gz`，附 SHA256SUMS。
+恢复的方法是在仓库根目录下解压：`tar xf out-boot-all.tar -C out`、
+`tar xzf out-misc.tar.gz`、`tar xzf stock-dumps.tar.gz`，
+再 `gunzip -k kksystem.img.gz`，放进 `out/system/`。
+
+`out/logs/` **没有上传**：里面是调试用的 dmesg 和 dumpsys，有 Wi-Fi 网络、MAC、IP，
+还有 SIM / modem 识别信息。
 
 ## 绝不能公开的
 
